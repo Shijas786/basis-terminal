@@ -62,3 +62,12 @@ button.primary { background:linear-gradient(135deg,var(--accent),var(--accent2))
 .marketCard, .perp, .run { animation: rise .5s ease both; }
 @keyframes rise { from { opacity:0; transform: translateY(8px); } to { opacity:1; transform:none; } }
 @media (max-width: 900px) { .hero, .grid { grid-template-columns:1fr; } .perps { grid-template-columns:1fr; } .topbar { align-items:flex-start; flex-direction:column; } }
+.freshness { margin-top:10px; }
+.skeleton { height:118px; border-radius:16px; background:linear-gradient(90deg,#0d1420 25%,#16213a 50%,#0d1420 75%); background-size:200% 100%; animation:pulse 1.2s infinite; border:1px solid var(--line); }
+.skeleton.small { height:74px; }
+.position { display:flex; gap:14px; flex-wrap:wrap; font-size:13px; color:var(--text); background:#0a111d; border:1px solid var(--line); border-radius:12px; padding:10px 12px; }
+.quoteBox { border:1px solid var(--line); border-radius:12px; padding:10px 12px; background:#0a111d; color:var(--muted); font-size:13px; }
+.quoteBox.bad { color:var(--bad); border-color:#ff6b7a66; }
+.edgeHint { font-size:11px; }
+.banner a { color:inherit; }
+button, .marketCard, .run { min-height:44px; }

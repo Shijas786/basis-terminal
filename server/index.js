@@ -28,6 +28,7 @@ const PREFIX = process.env.MARKET_PREFIX || 'BASIS|';
 const INTERVAL_MS = Number(process.env.SCOUT_INTERVAL_MS || 20000);
 const TRADE_USDC = Number(process.env.SCOUT_TRADE_USDC || 10);
 const EDGE_THRESHOLD = Number(process.env.EDGE_THRESHOLD || 0.04);
+const EDGE_THRESHOLD_FRAC = EDGE_THRESHOLD > 1 ? EDGE_THRESHOLD / 10000 : EDGE_THRESHOLD;
 const COOLDOWN_MS = Number(process.env.SCOUT_COOLDOWN_MS || 60000);
 const SCOUT_ENABLED = process.env.SCOUT_ENABLED !== '0';
 const KEYPAIR_PATH = process.env.SCOUT_KEYPAIR_PATH || path.join(os.homedir(), '.config', 'basis-terminal', 'scout.json');
@@ -136,6 +137,8 @@ async function fetchBasisMarkets() {
     rows.push({
       publicKey: acc.publicKey.toBase58(),
       marketId: Number(acc.account.marketId.toString()),
+      yesMint: acc.account.yesMint.toBase58(),
+      noMint: acc.account.noMint.toBase58(),
       ...meta,
       endTs: Number(acc.account.endTs.toString()),
       secondsLeft: st.secondsLeft,
@@ -171,8 +174,30 @@ async function tokenBalance(owner, mint) {
 }
 async function scoutBalances() {
   if (!scoutKeypair) return null;
-  const [sol, usdc] = await Promise.all([connection.getBalance(scoutKeypair.publicKey).then((n) => n / 1e9), tokenBalance(scoutKeypair.publicKey, USDC_MINT)]);
+  const [sol, usdc] = await Promise.all([connection.getBalance(scoutKeypair.publicKey).then((n) => n / 1e9).catch(() => null), tokenBalance(scoutKeypair.publicKey, USDC_MINT)]);
   return { sol, usdc };
+}
+
+async function tokenBalancesFor(owner, markets) {
+  const out = {};
+  await Promise.all(markets.map(async (m) => {
+    const [yes, no] = await Promise.all([tokenBalance(owner, new PublicKey(m.yesMint)), tokenBalance(owner, new PublicKey(m.noMint))]);
+    if (yes || no) out[m.publicKey] = { yesTokens: yes, noTokens: no };
+  }));
+  return out;
+}
+
+async function scoutStats(markets) {
+  if (!scoutKeypair) return { trades: 0, spentUsdc: 0, estimatedValueUsdc: 0, estimatedPnlUsdc: 0, positions: {} };
+  const runs = readRuns(100);
+  const spentUsdc = runs.reduce((s, r) => s + (Number(r.amountUsdc) || 0), 0);
+  const positions = await tokenBalancesFor(scoutKeypair.publicKey, markets).catch(() => ({}));
+  let value = 0;
+  for (const [pk, p] of Object.entries(positions)) {
+    const m = markets.find((x) => x.publicKey === pk);
+    if (m && !m.resolved) value += (p.yesTokens ?? 0) * m.yesPrice + (p.noTokens ?? 0) * m.noPrice;
+  }
+  return { trades: runs.length, spentUsdc, estimatedValueUsdc: value, estimatedPnlUsdc: value - spentUsdc, positions };
 }
 
 async function dripSolToWallet(wallet, lamports = 20_000_000) {
@@ -206,6 +231,8 @@ async function scoutTick() {
   if (!SCOUT_ENABLED) return;
   loadScoutKeypair();
   if (!scoutClient) return;
+  if (state.scoutTicking) return;
+  state.scoutTicking = true;
   state.scout.status = 'running';
   try {
     state.perps = await fetchPerps();
@@ -217,8 +244,8 @@ async function scoutTick() {
       if (now - (state.scout.lastTradeAt[m.publicKey] || 0) < COOLDOWN_MS) continue;
       const edge = m.fairProb - m.yesPrice;
       let direction = null;
-      if (edge >= EDGE_THRESHOLD) direction = 'usdcToYes';
-      else if (edge <= -EDGE_THRESHOLD) direction = 'usdcToNo';
+      if (edge >= EDGE_THRESHOLD_FRAC) direction = 'usdcToYes';
+      else if (edge <= -EDGE_THRESHOLD_FRAC) direction = 'usdcToNo';
       if (!direction) continue;
       const amountIn = TRADE_USDC * 1_000_000;
       const acc = await scoutClient.fetchMarket(new PublicKey(m.publicKey));
@@ -232,7 +259,7 @@ async function scoutTick() {
       state.scout.trades += 1;
       state.scout.spentUsdc += TRADE_USDC;
       state.scout.lastTradeAt[m.publicKey] = now;
-      const run = { at: new Date().toISOString(), market: m.publicKey, asset: m.asset, strike: m.strike, expiryTs: m.expiryTs, direction, amountUsdc: TRADE_USDC, edge, fairProb: m.fairProb, yesPrice: m.yesPrice, perpPrice: state.perps[m.asset]?.price, quoteOut: quote.out, minOut: minOutput(quote, 150), signature: sig };
+      const run = { at: new Date().toISOString(), source: 'scout', market: m.publicKey, asset: m.asset, strike: m.strike, expiryTs: m.expiryTs, direction, amountUsdc: TRADE_USDC, edge, fairProb: m.fairProb, yesPrice: m.yesPrice, perpPrice: state.perps[m.asset]?.price, quoteOut: quote.out, minOut: minOutput(quote, 150), signature: sig };
       appendRun(run);
       state.scout.lastRun = run;
       state.markets = await fetchBasisMarkets();
@@ -244,6 +271,8 @@ async function scoutTick() {
   } catch (e) {
     state.scout.error = String(e?.message || e);
     state.scout.status = 'error';
+  } finally {
+    state.scoutTicking = false;
   }
 }
 
@@ -251,19 +280,39 @@ const app = express();
 app.use(express.json({ limit: '256kb' }));
 
 app.get('/api/health', (_req, res) => res.json({ ok: true, time: new Date().toISOString() }));
-app.get('/api/runs', (req, res) => res.json(readRuns(Number(req.query.limit || 50))));
+app.get('/api/runs', (req, res) => {
+  const limit = Math.min(200, Math.max(1, Number(req.query.limit || 50) || 50));
+  res.json(readRuns(limit));
+});
+
+app.post('/api/manual-run', async (req, res) => {
+  try {
+    const b = req.body || {};
+    const signature = String(b.signature || '');
+    const market = String(b.market || '');
+    const amountUsdc = Number(b.amountUsdc);
+    if (!signature || !market || !Number.isFinite(amountUsdc) || amountUsdc <= 0) return res.status(400).json({ error: 'signature, market and positive amountUsdc required' });
+    const status = await connection.getSignatureStatus(signature);
+    if (!status.value || status.value.err) return res.status(400).json({ error: 'signature not confirmed' });
+    const markets = state.markets.length ? state.markets : await fetchBasisMarkets();
+    if (!markets.some((m) => m.publicKey === market)) return res.status(400).json({ error: 'unknown BASIS market' });
+    appendRun({ ...b, amountUsdc, at: new Date().toISOString(), source: 'manual' });
+    res.json({ ok: true });
+  } catch (e) { res.status(500).json({ error: String(e?.message || e) }); }
+});
 
 app.get('/api/proof', async (_req, res) => {
   try {
     if (!state.markets.length || Date.now() - new Date(state.scout.lastTickAt || 0).getTime() > INTERVAL_MS * 2) await scoutTick();
-    const balances = await scoutBalances();
+    const balances = await scoutBalances().catch(() => null);
+    const stats = await scoutStats(state.markets).catch(() => null);
     const wallet = scoutKeypair?.publicKey.toBase58() || null;
     res.json({
       ok: true,
       time: new Date().toISOString(),
       cluster: 'devnet',
       program: { id: PROGRAM_ID.toBase58(), usdcMint: USDC_MINT.toBase58(), explorer: `https://solscan.io/account/${PROGRAM_ID.toBase58()}?cluster=devnet` },
-      scout: { ...(wallet ? { wallet, explorer: `https://solscan.io/address/${wallet}?cluster=devnet` } : {}), status: state.scout.status, trades: state.scout.trades, spentUsdc: state.scout.spentUsdc, estimatedValueUsdc: state.scout.estimatedValueUsdc, estimatedPnlUsdc: state.scout.estimatedPnlUsdc, balances, lastTickAt: state.scout.lastTickAt, error: state.scout.error },
+      scout: { ...(wallet ? { wallet, explorer: `https://solscan.io/address/${wallet}?cluster=devnet` } : {}), status: state.scout.status, ...(stats || { trades: state.scout.trades, spentUsdc: state.scout.spentUsdc, estimatedValueUsdc: state.scout.estimatedValueUsdc, estimatedPnlUsdc: state.scout.estimatedPnlUsdc }), balances, lastTickAt: state.scout.lastTickAt, error: state.scout.error },
       markets: state.markets.map((m) => ({ publicKey: m.publicKey, explorer: `https://solscan.io/account/${m.publicKey}?cluster=devnet`, title: m.title, asset: m.asset, strike: m.strike, expiryTs: m.expiryTs, yesPrice: m.yesPrice, fairProb: m.fairProb, edge: m.edge, quoteYesOut: m.quoteYesOut, quoteNoOut: m.quoteNoOut })),
       runs: readRuns(50).map((r) => ({ ...r, explorer: `https://solscan.io/tx/${r.signature}?cluster=devnet` })),
     });
@@ -275,7 +324,7 @@ app.post('/api/faucet', async (req, res) => {
     const wallet = String(req.body?.wallet || '');
     if (!wallet) return res.status(400).json({ error: 'wallet required' });
     const role = String(req.body?.role || 'player');
-    const upstream = await fetch(FAUCET_URL, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ wallet, role }) });
+    const upstream = await fetch(FAUCET_URL, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ wallet, role }), signal: AbortSignal.timeout(20000) });
     const body = await upstream.json().catch(() => ({}));
     if (role === 'player' && upstream.ok) {
       try { const solSignature = await dripSolToWallet(wallet); if (solSignature) body.solSignature = solSignature; } catch {}
@@ -287,8 +336,9 @@ app.post('/api/faucet', async (req, res) => {
 app.get('/api/overview', async (_req, res) => {
   try {
     if (!state.markets.length || Date.now() - new Date(state.scout.lastTickAt || 0).getTime() > INTERVAL_MS * 2) await scoutTick();
-    const balances = await scoutBalances();
-    res.json({ config: { rpc: RPC_URL, programId: PROGRAM_ID.toBase58(), usdcMint: USDC_MINT.toBase58(), prefix: PREFIX, intervalMs: INTERVAL_MS, tradeUsdc: TRADE_USDC, edgeThreshold: EDGE_THRESHOLD }, scout: { ...state.scout, balances }, perps: state.perps, markets: state.markets, runs: readRuns(12), lastError: state.lastError });
+    const balances = await scoutBalances().catch(() => null);
+    const stats = await scoutStats(state.markets).catch(() => null);
+    res.json({ config: { rpc: RPC_URL, programId: PROGRAM_ID.toBase58(), usdcMint: USDC_MINT.toBase58(), prefix: PREFIX, intervalMs: INTERVAL_MS, tradeUsdc: TRADE_USDC, edgeThreshold: EDGE_THRESHOLD_FRAC, edgeThresholdPct: EDGE_THRESHOLD_FRAC * 100 }, scout: { ...state.scout, balances, ...(stats || {}) }, perps: state.perps, markets: state.markets, runs: readRuns(12), lastError: state.lastError });
   } catch (e) { res.status(500).json({ error: String(e?.message || e) }); }
 });
 
@@ -298,8 +348,9 @@ app.get('/api/quote', async (req, res) => {
   try {
     const market = String(req.query.market || '');
     const direction = String(req.query.direction || '');
-    const amountUsdc = Number(req.query.amountUsdc || 10);
+    const amountUsdc = Number(req.query.amountUsdc);
     if (!market || !['usdcToYes', 'usdcToNo', 'yesToUsdc', 'noToUsdc', 'yesToNo', 'noToYes'].includes(direction)) return res.status(400).json({ error: 'bad quote request' });
+    if (!Number.isFinite(amountUsdc) || amountUsdc <= 0 || amountUsdc > 10000) return res.status(400).json({ error: 'amountUsdc must be 0 < x <= 10000' });
     const client = scoutClient || PmAmmClient.readOnly(connection, PROGRAM_ID, USDC_MINT);
     const acc = await client.fetchMarket(new PublicKey(market));
     if (!acc) return res.status(404).json({ error: 'market not found' });
