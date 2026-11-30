@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState, type ReactNode, type CSSProperties } from 'react';
 import type { Keypair } from '@solana/web3.js';
 import { getBalances, loadOrCreateBurner, fundBurner, shortKey, getPosition, swap } from './lib/burner';
 
@@ -17,6 +17,7 @@ type Overview = {
   runs: Run[];
 };
 
+type Pt = { t: number; yes: number; model: number };
 const REPO = 'https://github.com/Shijas786/basis-terminal';
 const PRESETS = [5, 10, 25, 50];
 const pct = (n: number | null | undefined, digits = 1) => n == null ? '—' : `${(n * 100).toFixed(digits)}%`;
@@ -60,6 +61,12 @@ export default function App() {
   const [toast, setToast] = useState('');
   const [toastError, setToastError] = useState(false);
   const [lastTx, setLastTx] = useState<string | null>(null);
+  const [burst, setBurst] = useState(0);
+  const [heroIdx, setHeroIdx] = useState(0);
+  const [heroPaused, setHeroPaused] = useState(false);
+  const [freshSigs, setFreshSigs] = useState<Set<string>>(new Set());
+  const hist = useRef<Record<string, Pt[]>>({});
+  const seen = useRef<Set<string> | null>(null);
 
   const refreshBalances = async (key = kp) => {
     if (!key) return;
@@ -72,6 +79,13 @@ export default function App() {
       const r = await fetch('/api/overview');
       const j = await r.json();
       if (j.error) throw new Error(j.error);
+      const t = Date.now();
+      for (const m of (j.markets || []) as Market[]) {
+        if (m.fairProb == null) continue;
+        const arr = (hist.current[m.publicKey] ||= []);
+        arr.push({ t, yes: m.yesPrice, model: m.fairProb });
+        if (arr.length > 120) arr.shift();
+      }
       setOverview(j); setError('');
     } catch (e) { setError(friendlyError(e)); }
   };
@@ -80,6 +94,28 @@ export default function App() {
   useEffect(() => { load(); const id = setInterval(load, 5000); return () => clearInterval(id); }, []);
   useEffect(() => { const id = setInterval(() => setNow(Date.now()), 1000); return () => clearInterval(id); }, []);
   useEffect(() => { if (kp) refreshBalances(kp); const id = setInterval(() => { if (kp) refreshBalances(kp); }, 8000); return () => clearInterval(id); }, [kp]);
+
+  useEffect(() => { if (heroPaused) return; const id = setInterval(() => setHeroIdx((i) => i + 1), 6500); return () => clearInterval(id); }, [heroPaused]);
+  useEffect(() => {
+    if (!toast || toastError) return;
+    const id = setTimeout(() => setToast(''), 9000); return () => clearTimeout(id);
+  }, [toast, toastError]);
+  useEffect(() => {
+    if (!overview) return;
+    const sigs = overview.runs.map((r) => r.signature);
+    if (!seen.current) { seen.current = new Set(sigs); return; }
+    const fresh = sigs.filter((x) => !seen.current!.has(x));
+    if (!fresh.length) return;
+    fresh.forEach((x) => seen.current!.add(x));
+    setFreshSigs(new Set(fresh));
+    const id = setTimeout(() => setFreshSigs(new Set()), 4000); return () => clearTimeout(id);
+  }, [overview]);
+  useEffect(() => {
+    const io = new IntersectionObserver((es) => es.forEach((e) => { if (e.isIntersecting) { e.target.classList.add('in'); io.unobserve(e.target); } }), { threshold: 0.08 });
+    document.querySelectorAll('.reveal:not(.in)').forEach((el) => io.observe(el));
+    const fallback = setTimeout(() => document.querySelectorAll('.reveal:not(.in)').forEach((el) => el.classList.add('in')), 2500);
+    return () => { io.disconnect(); clearTimeout(fallback); };
+  }, [!!overview]);
 
   const market = useMemo(() => overview?.markets.find((m) => m.publicKey === selected) || overview?.markets[0] || null, [overview, selected]);
   const threshold = overview ? overview.config.edgeThreshold : 0.04;
@@ -137,7 +173,7 @@ export default function App() {
       try {
         await fetch('/api/manual-run', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ market: market.publicKey, asset: market.asset, strike: market.strike, expiryTs: market.expiryTs, direction, amountUsdc: n, edge: market.edge, fairProb: market.fairProb, yesPrice: market.yesPrice, perpPrice: overview?.perps[market.asset]?.price, signature: sig }) });
       } catch {}
-      setToast(`Bought ${side.toUpperCase()} on ${market.asset} > $${market.strike.toLocaleString()} for ${n} mUSDC`); setLastTx(sig); setToastError(false);
+      setToast(`Bought ${side.toUpperCase()} on ${market.asset} > $${market.strike.toLocaleString()} for ${n} mUSDC`); setLastTx(sig); setToastError(false); setBurst((b) => b + 1);
       await refreshBalances(kp); load();
     } catch (e) { setToast(`Trade failed: ${friendlyError(e)}`); setToastError(true); }
     setBusy('');
@@ -154,13 +190,22 @@ export default function App() {
   const payout = receive;
   const scoutLive = scout?.status === 'running';
   const pnl = scout?.estimatedPnlUsdc ?? null;
+  const heroMarket = overview?.markets.length ? overview.markets[heroIdx % overview.markets.length] : null;
+  const heroPts: Pt[] = heroMarket ? [
+    ...(overview?.runs || []).filter((r) => r.market === heroMarket.publicKey && r.fairProb != null && r.yesPrice != null).map((r) => ({ t: new Date(r.at).getTime(), yes: r.yesPrice!, model: r.fairProb! })),
+    ...(hist.current[heroMarket.publicKey] || []),
+  ].sort((a, b) => a.t - b.t) : [];
+  const tickerItems = overview ? [
+    ...Object.entries(overview.perps || {}).map(([a, p]) => ({ key: `p-${a}`, el: <><AssetIcon asset={a} small /><b>{a}-PERP</b><Flash value={p.price} className="mono">{usd(p.price)}</Flash><span className={`mono ${(p.change24h ?? 0) >= 0 ? 'up' : 'down'}`}>{p.change24h == null ? '' : `${p.change24h >= 0 ? '▲' : '▼'} ${Math.abs(p.change24h).toFixed(2)}%`}</span></> })),
+    ...overview.markets.map((m) => ({ key: `m-${m.publicKey}`, el: <><b>{m.asset} &gt; ${m.strike.toLocaleString()}</b><span className="mono yesTxt">YES {pct(m.yesPrice)}</span><span className="mono dim">perp {pct(m.fairProb)}</span></> })),
+  ] : [];
 
   return (
     <div className="app">
       <header className="topbar">
         <a className="brand" href="#top">
           <Logo />
-          <span className="brandName">Basis<span>Terminal</span></span>
+          <span className="brandName">Odds<span>gap</span></span>
           <span className="tag">DEVNET</span>
         </a>
         <nav className="nav">
@@ -181,48 +226,70 @@ export default function App() {
       </header>
 
       <div className="ticker">
-        <div className="tickerItems">
-          {overview ? Object.entries(overview.perps || {}).map(([a, p]) => (
-            <span className="tick" key={a}><AssetIcon asset={a} small /><b>{a}-PERP</b><span className="mono">{usd(p.price)}</span><span className={`mono ${(p.change24h ?? 0) >= 0 ? 'up' : 'down'}`}>{p.change24h == null ? '' : `${p.change24h >= 0 ? '▲' : '▼'} ${Math.abs(p.change24h).toFixed(2)}%`}</span></span>
-          )) : <span className="tick dim">Connecting to Jupiter Perps…</span>}
+        <div className="marquee">
+          {overview ? <div className="track">{[0, 1].map((k) => <div className="trackHalf" key={k} aria-hidden={k === 1}>{[...tickerItems, ...tickerItems].map((it, i) => <span className="tick" key={`${it.key}-${i}`}>{it.el}</span>)}</div>)}</div> : <span className="tick dim">Connecting to Jupiter Perps…</span>}
         </div>
         <span className={`live ${scoutLive ? 'on' : 'off'}`}><span className="pulse" />Scout {scout?.status || 'connecting'} · tick {ago(scout?.lastTickAt, now)}</span>
       </div>
 
       {error && <div className="banner error">{error}</div>}
-      {toast && <div className={`banner ${toastError ? 'error' : 'ok'}`}><span>{toast}</span>{!toastError && lastTx && <a href={sol(lastTx)} target="_blank" rel="noreferrer">View on Solscan ↗</a>}<button className="x" onClick={() => setToast('')} aria-label="Dismiss">×</button></div>}
+      {toast && <div key={toast} className={`banner toast ${toastError ? 'error' : 'ok'}`}><span>{toast}</span>{!toastError && lastTx && <a href={sol(lastTx)} target="_blank" rel="noreferrer">View on Solscan ↗</a>}<button className="x" onClick={() => setToast('')} aria-label="Dismiss">×</button></div>}
 
+      <Confetti burst={burst} />
       <section className="hero" id="top">
         <div className="heroCopy">
           <div className="eyebrow">Jupiter Perps × pm-AMM on Solana</div>
-          <h1>Perps already price the odds.<br /><span className="grad">Basis trades the gap.</span></h1>
-          <p>Basis Scout turns live Jupiter perp prices into a fair probability for each prediction market, then buys the cheap side on pm-AMM when the gap clears {pct(threshold, 0)}. Every trade is a real devnet transaction.</p>
+          <h1>Perps already price the odds.<br /><span className="grad">Oddsgap trades the gap.</span></h1>
+          <p>Gap Scout turns live Jupiter perp prices into a fair probability for each prediction market, then buys the cheap side on pm-AMM when the gap clears {pct(threshold, 0)}. Every trade is a real devnet transaction.</p>
           <ol className="steps">
             <li><span>1</span><div><b>Read the perp</b><small>Jupiter SOL / ETH / BTC mark price</small></div></li>
             <li><span>2</span><div><b>Model the odds</b><small>Lognormal P(price &gt; strike at expiry)</small></div></li>
             <li><span>3</span><div><b>Trade the gap</b><small>Swap on pm-AMM when |edge| ≥ {pct(threshold, 0)}</small></div></li>
           </ol>
         </div>
-        <div className="kpis">
-          <Kpi label="Scout" value={<span className={`status ${scoutLive ? 'on' : 'off'}`}><span className="pulse" />{scout?.status || '—'}</span>} sub={`every ${Math.round((overview?.config.intervalMs ?? 20000) / 1000)}s`} />
-          <Kpi label="Trades on-chain" value={String(scout?.trades ?? '—')} sub={`${num(scout?.spentUsdc ?? null, 0)} mUSDC deployed`} />
-          <Kpi label="Est. PnL" value={<span className={pnl == null ? '' : pnl >= 0 ? 'up' : 'down'}>{pnl == null ? '—' : `${pnl >= 0 ? '+' : ''}${num(pnl)}`}</span>} sub="marked at pm-AMM prices" />
-          <Kpi label="Scout bankroll" value={num(scout?.balances?.usdc ?? null, 1)} sub="mUSDC available" />
-        </div>
+        {heroMarket ? (
+          <div className="gapCard" onMouseEnter={() => setHeroPaused(true)} onMouseLeave={() => setHeroPaused(false)}>
+            <div className="gapSlide" key={heroMarket.publicKey}>
+              <div className="gapTop">
+                <AssetIcon asset={heroMarket.asset} />
+                <div><small className="dim">Live gap</small><strong>{heroMarket.asset} above ${heroMarket.strike.toLocaleString()}</strong></div>
+                <span className={`chip ${heroMarket.edge != null && Math.abs(heroMarket.edge) >= threshold ? (heroMarket.edge >= 0 ? 'chipYes' : 'chipNo') : 'chipFlat'}`}>{heroMarket.edge != null && Math.abs(heroMarket.edge) >= threshold ? 'Signal' : 'In band'}</span>
+              </div>
+              <div className="versus">
+                <div><small>Perps say</small><b className="mono up"><Num value={heroMarket.fairProb == null ? null : heroMarket.fairProb * 100} fmt={(n) => `${n.toFixed(1)}%`} countUp={false} /></b></div>
+                <div className="gapNum"><small>Gap</small><b className="mono"><Num value={heroMarket.edge == null ? null : heroMarket.edge * 100} fmt={(n) => `${n >= 0 ? '+' : ''}${n.toFixed(1)}`} countUp={false} /></b></div>
+                <div className="r"><small>Market says</small><b className="mono violet"><Num value={heroMarket.yesPrice * 100} fmt={(n) => `${n.toFixed(1)}%`} countUp={false} /></b></div>
+              </div>
+              <Spark pts={heroPts} />
+              <div className="sparkLegend"><span><i className="lg model" />perp-implied odds</span><span><i className="lg yes" />pm-AMM YES</span><span className="dim">scout trades + live ticks</span></div>
+            </div>
+            <div className="gapFoot">
+              <div className="dots">{overview!.markets.map((m, i) => <button key={m.publicKey} aria-label={`Show ${m.asset}`} className={heroMarket.publicKey === m.publicKey ? 'on' : ''} onClick={() => setHeroIdx(i)} />)}</div>
+              <a className="btn small" href="#trade" onClick={() => setSelected(heroMarket.publicKey)}>Trade this gap →</a>
+            </div>
+          </div>
+        ) : <div className="gapCard"><Skeleton /></div>}
       </section>
 
+      <section className="kpiRow reveal">
+          <Kpi label="Scout" value={<span className={`status ${scoutLive ? 'on' : 'off'}`}><span className="pulse" />{scout?.status || '—'}</span>} sub={`every ${Math.round((overview?.config.intervalMs ?? 20000) / 1000)}s`} />
+        <Kpi label="Trades on-chain" value={<Num value={scout?.trades} fmt={(n) => String(Math.round(n))} />} sub={`${num(scout?.spentUsdc ?? null, 0)} mUSDC deployed`} />
+        <Kpi label="Est. PnL" value={<span className={pnl == null ? '' : pnl >= 0 ? 'up' : 'down'}><Num value={pnl} fmt={(n) => `${n >= 0 ? '+' : ''}${num(n)}`} /></span>} sub="marked at pm-AMM prices" />
+        <Kpi label="Scout bankroll" value={<Num value={scout?.balances?.usdc ?? null} fmt={(n) => num(n, 1)} />} sub="mUSDC available" />
+        </section>
+
       <main className="layout">
-        <section className="panel" id="markets">
+        <section className="panel reveal" id="markets">
           <div className="panelHead">
             <h2>Markets</h2>
             <div className="legend"><span><i className="lg yes" />pm-AMM YES price</span><span><i className="lg model" />Perp-implied odds</span></div>
           </div>
           <div className="marketList">
-            {!overview ? <><Skeleton /><Skeleton /><Skeleton /></> : overview.markets.map((m) => {
+            {!overview ? <><Skeleton /><Skeleton /><Skeleton /></> : overview.markets.map((m, idx) => {
               const signal = m.edge != null && Math.abs(m.edge) >= threshold;
               const perp = overview.perps[m.asset]?.price ?? null;
               return (
-                <button key={m.publicKey} className={`market ${market?.publicKey === m.publicKey ? 'active' : ''}`} onClick={() => setSelected(m.publicKey)}>
+                <button key={m.publicKey} style={{ animationDelay: `${idx * 90}ms` }} className={`market ${market?.publicKey === m.publicKey ? 'active' : ''}`} onClick={() => setSelected(m.publicKey)}>
                   <div className="mHead">
                     <AssetIcon asset={m.asset} />
                     <div className="mTitle">
@@ -233,9 +300,9 @@ export default function App() {
                   </div>
                   <ProbBar yes={m.yesPrice} model={m.fairProb} />
                   <div className="mStats">
-                    <div><small>YES</small><b className="mono yesTxt">{pct(m.yesPrice)}</b></div>
+                    <div><small>YES</small><Flash value={m.yesPrice}><b className="mono yesTxt">{pct(m.yesPrice)}</b></Flash></div>
                     <div><small>NO</small><b className="mono noTxt">{pct(m.noPrice)}</b></div>
-                    <div><small>Perp odds</small><b className="mono">{pct(m.fairProb)}</b></div>
+                    <div><small>Perp odds</small><Flash value={m.fairProb}><b className="mono">{pct(m.fairProb)}</b></Flash></div>
                     <div><small>Edge</small><b className={`mono ${m.edge == null ? '' : m.edge >= 0 ? 'up' : 'down'}`}>{signedPct(m.edge)}</b></div>
                   </div>
                 </button>
@@ -245,13 +312,14 @@ export default function App() {
           </div>
         </section>
 
-        <aside className="ticket panel">
+        <aside className="ticket panel reveal" id="trade">
           {!market ? <Skeleton /> : <>
             <div className="ticketHead">
               <AssetIcon asset={market.asset} />
               <div><small className="dim">Trade</small><strong>{market.asset} above ${market.strike.toLocaleString()}</strong></div>
             </div>
             <div className="sides">
+              <span className={`sidePill ${side}`} />
               <button className={`side yes ${side === 'yes' ? 'on' : ''}`} onClick={() => setSide('yes')}><span>Buy YES</span><b className="mono">{pct(market.yesPrice)}</b></button>
               <button className={`side no ${side === 'no' ? 'on' : ''}`} onClick={() => setSide('no')}><span>Buy NO</span><b className="mono">{pct(market.noPrice)}</b></button>
             </div>
@@ -281,13 +349,13 @@ export default function App() {
       </main>
 
       <section className="lower">
-        <section className="panel" id="ledger">
+        <section className="panel reveal" id="ledger">
           <div className="panelHead"><h2>Trade ledger</h2><span className="dim">scout + manual trades, newest first</span></div>
           {!overview ? <Skeleton /> : overview.runs.length ? (
             <div className="tableWrap"><table>
               <thead><tr><th>Time</th><th>By</th><th>Market</th><th>Side</th><th className="r">Size</th><th className="r">Edge</th><th className="r">Tx</th></tr></thead>
               <tbody>{overview.runs.map((r, i) => (
-                <tr key={`${r.signature}-${i}`}>
+                <tr key={`${r.signature}-${i}`} className={freshSigs.has(r.signature) ? 'fresh' : ''}>
                   <td className="mono dim">{new Date(r.at).toLocaleTimeString()}</td>
                   <td><span className={`who ${r.source === 'manual' ? 'you' : ''}`}>{r.source === 'manual' ? 'Trader' : 'Scout'}</span></td>
                   <td>{r.asset} &gt; ${r.strike?.toLocaleString()}</td>
@@ -301,7 +369,7 @@ export default function App() {
           ) : <div className="empty">Scout is watching. It trades when |edge| ≥ {pct(threshold, 0)}.</div>}
         </section>
 
-        <section className="panel" id="proof">
+        <section className="panel reveal" id="proof">
           <div className="panelHead"><h2>Verify on-chain</h2></div>
           <div className="proof">
             <ProofRow label="pm-AMM program" value={overview?.config.programId} kind="account" />
@@ -315,7 +383,7 @@ export default function App() {
       </section>
 
       <footer className="footer">
-        <span>Basis Terminal · Solana Perps &amp; Prediction Markets Hackathon</span>
+        <span>Oddsgap · Solana Perps &amp; Prediction Markets Hackathon</span>
         <span>Prices: Jupiter Perps API · Markets: pm-AMM (Paradigm) · <a href={REPO} target="_blank" rel="noreferrer">Source</a></span>
       </footer>
     </div>
@@ -323,11 +391,66 @@ export default function App() {
 }
 
 function Logo() {
-  return <svg className="logo" viewBox="0 0 32 32" aria-hidden><defs><linearGradient id="lg" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stopColor="#9945FF" /><stop offset="1" stopColor="#14F195" /></linearGradient></defs><rect x="2" y="2" width="28" height="28" rx="8" fill="url(#lg)" /><path d="M9 21 L14 15 L18 18 L23 11" stroke="#05070d" strokeWidth="2.6" fill="none" strokeLinecap="round" strokeLinejoin="round" /></svg>;
+  return (
+    <svg className="logo" viewBox="0 0 32 32" aria-hidden>
+      <defs><linearGradient id="og" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stopColor="#9945FF" /><stop offset="1" stopColor="#14F195" /></linearGradient></defs>
+      <rect x="1.5" y="1.5" width="29" height="29" rx="9" fill="#0b0f19" stroke="url(#og)" strokeWidth="2" />
+      <path d="M7 21.5 C 12 21.5, 14 11, 25 10" stroke="#14F195" strokeWidth="2.6" fill="none" strokeLinecap="round" />
+      <path d="M7 24 C 13 24, 16.5 16.5, 25 16" stroke="#9945FF" strokeWidth="2.6" fill="none" strokeLinecap="round" />
+    </svg>
+  );
 }
-const ASSET_COLORS: Record<string, string> = { SOL: 'linear-gradient(135deg,#9945FF,#14F195)', ETH: '#627EEA', BTC: '#F7931A' };
 function AssetIcon({ asset, small = false }: { asset: string; small?: boolean }) {
-  return <span className={`asset ${small ? 'sm' : ''}`} style={{ background: ASSET_COLORS[asset] || '#334' }}>{asset === 'BTC' ? '₿' : asset === 'ETH' ? 'Ξ' : '◎'}</span>;
+  return <img className={`asset ${small ? 'sm' : ''}`} src={`/assets/${asset.toLowerCase()}.svg`} alt={asset} width={small ? 18 : 36} height={small ? 18 : 36} />;
+}
+function useAnimated(value: number | null | undefined, countUp = true, ms = 800) {
+  const [v, setV] = useState<number | null>(countUp ? null : value ?? null);
+  const from = useRef<number | null>(countUp ? null : value ?? null);
+  useEffect(() => {
+    if (value == null) { setV(null); return; }
+    const start = from.current ?? 0; const t0 = performance.now(); let raf = 0;
+    const step = (t: number) => {
+      const k = Math.max(0, Math.min(1, (t - t0) / ms)); const cur = start + (value - start) * (1 - Math.pow(1 - k, 3));
+      setV(cur); from.current = cur; if (k < 1) raf = requestAnimationFrame(step);
+    };
+    raf = requestAnimationFrame(step); return () => cancelAnimationFrame(raf);
+  }, [value]);
+  return v;
+}
+function Num({ value, fmt, countUp = true }: { value: number | null | undefined; fmt: (n: number) => string; countUp?: boolean }) { const v = useAnimated(value, countUp); return <>{v == null ? '—' : fmt(v)}</>; }
+function Flash({ value, children, className = '' }: { value: number | null | undefined; children: ReactNode; className?: string }) {
+  const prev = useRef(value); const [f, setF] = useState('');
+  useEffect(() => {
+    const p = prev.current; prev.current = value;
+    if (p == null || value == null || p === value) return;
+    setF(value > p ? 'flashUp' : 'flashDown'); const id = setTimeout(() => setF(''), 900); return () => clearTimeout(id);
+  }, [value]);
+  return <span className={`flash ${className} ${f}`}>{children}</span>;
+}
+function Spark({ pts }: { pts: Pt[] }) {
+  if (pts.length < 2) return <div className="sparkEmpty">Collecting live ticks…</div>;
+  const W = 340, H = 96, t0 = pts[0].t, span = Math.max(1, pts[pts.length - 1].t - t0);
+  const vals = pts.flatMap((p) => [p.yes, p.model]); let lo = Math.min(...vals), hi = Math.max(...vals);
+  const pad = Math.max(0.01, (hi - lo) * 0.3); lo -= pad; hi += pad;
+  const x = (t: number) => (((t - t0) / span) * W).toFixed(1); const y = (v: number) => (H - ((v - lo) / (hi - lo)) * H).toFixed(1);
+  const line = (k: 'yes' | 'model') => pts.map((p, i) => `${i ? 'L' : 'M'}${x(p.t)},${y(p[k])}`).join(' ');
+  const area = `${line('model')} ${[...pts].reverse().map((p) => `L${x(p.t)},${y(p.yes)}`).join(' ')} Z`;
+  const last = pts[pts.length - 1];
+  return (
+    <svg viewBox={`0 0 ${W} ${H}`} className="spark">
+      <path d={area} className="sparkArea" />
+      <path d={line('yes')} className="sparkLine yes" pathLength={1} />
+      <path d={line('model')} className="sparkLine model" pathLength={1} />
+      <circle cx={x(last.t)} cy={y(last.model)} r="3.5" className="sparkDot model" />
+      <circle cx={x(last.t)} cy={y(last.yes)} r="3.5" className="sparkDot yes" />
+    </svg>
+  );
+}
+const CONFETTI = ['#14F195', '#9945FF', '#c9a8ff', '#ffd27a', '#ff5c7a', '#7aa2ff'];
+function Confetti({ burst }: { burst: number }) {
+  const pieces = useMemo(() => Array.from({ length: 80 }, (_, i) => ({ i, left: Math.random() * 100, delay: Math.random() * 0.35, dur: 1.6 + Math.random() * 1.4, drift: (Math.random() - 0.5) * 260, rot: Math.random() * 360, color: CONFETTI[i % CONFETTI.length] })), [burst]);
+  if (!burst) return null;
+  return <div className="confetti" key={burst} aria-hidden>{pieces.map((p) => <i key={p.i} style={{ left: `${p.left}%`, background: p.color, animationDelay: `${p.delay}s`, animationDuration: `${p.dur}s`, ['--drift' as string]: `${p.drift}px`, ['--rot' as string]: `${p.rot}deg` } as CSSProperties} />)}</div>;
 }
 function ProbBar({ yes, model }: { yes: number; model: number | null }) {
   const lo = model == null ? yes : Math.min(yes, model), hi = model == null ? yes : Math.max(yes, model);

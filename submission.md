@@ -1,7 +1,7 @@
-# Basis Terminal — hackathon submission draft
+# Oddsgap — hackathon submission draft
 
 ## One-liner
-Basis Terminal is an autonomous Solana trading scout that compares Jupiter perpetual-futures implied odds with pm-AMM prediction-market prices and takes the basis on devnet.
+Oddsgap is an autonomous Solana trading scout that compares Jupiter perpetual-futures implied odds with pm-AMM prediction-market prices and takes the basis on devnet.
 
 ## Problem
 Prediction markets and perpetual futures price the same real-world outcome differently. Manual traders rarely monitor both venues at once, so cross-venue basis disappears before anyone can act.

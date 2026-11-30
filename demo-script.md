@@ -1,4 +1,4 @@
-# Basis Terminal demo script (60–90s)
+# Oddsgap demo script (60–90s)
 
 1. **Hook (0–8s):** Open https://basis-terminal--f9ky5ask.preview.devinapps.com. Point at the live SOL/ETH/BTC perp prices and the three BASIS market cards. Say: "Prediction markets and perps price the same outcome differently; this scout trades the gap on Solana."
 2. **Model (8–20s):** Scroll to a market card. Highlight strike, expiry, pm-AMM YES price, fair probability, and edge. Narrate: "Jupiter perps give the reference price; a lognormal model turns it into a probability; pm-AMM gives the executable price."

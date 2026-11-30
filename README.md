@@ -1,6 +1,6 @@
-# Basis Terminal
+# Oddsgap
 
-Perp odds vs prediction-market prices on Solana devnet. A live **Basis Scout** reads Jupiter perpetual market stats, prices Paradigm pm-AMM binary markets with a lognormal model, and trades through `@pm-amm/sdk` when the model edge clears a threshold. Every scout run is a real devnet transaction with a public signature.
+Perp odds vs prediction-market prices on Solana devnet. A live **Gap Scout** reads Jupiter perpetual market stats, prices Paradigm pm-AMM binary markets with a lognormal model, and trades through `@pm-amm/sdk` when the model edge clears a threshold. Every scout run is a real devnet transaction with a public signature.
 
 Live demo: https://160aeb484b5985.app.lhr.life
 Demo video: https://github.com/Shijas786/basis-terminal/raw/main/demo/basis-terminal-demo.mp4
@@ -8,7 +8,7 @@ Org preview: https://basis-terminal--f9ky5ask.preview.devinapps.com
 
 ## Why this exists
 
-Prediction markets and perpetual futures price the same underlying event risk differently. Basis Terminal makes that basis visible, executable and verifiable: model probability, pm-AMM YES/NO price, edge, quote, transaction.
+Prediction markets and perpetual futures price the same underlying event risk differently. Oddsgap makes that basis visible, executable and verifiable: model probability, pm-AMM YES/NO price, edge, quote, transaction.
 
 ## Stack
 
