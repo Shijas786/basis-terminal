@@ -1,0 +1,18 @@
+services:
+  - type: web
+    name: basis-terminal
+    runtime: node
+    plan: free
+    buildCommand: npm ci && npm run build
+    startCommand: npm start
+    envVars:
+      - key: SCOUT_ENABLED
+        value: "1"
+      - key: EDGE_THRESHOLD
+        value: "0.04"
+      - key: SCOUT_TRADE_USDC
+        value: "10"
+      - key: SCOUT_INTERVAL_MS
+        value: "20000"
+      - key: SCOUT_SECRET_KEY
+        sync: false
