@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import { fileURLToPath } from 'node:url';
 import { createRequire } from 'node:module';
-import { Connection, PublicKey, Keypair } from '@solana/web3.js';
+import { Connection, PublicKey, Keypair, Transaction, SystemProgram, LAMPORTS_PER_SOL } from '@solana/web3.js';
 import { getAssociatedTokenAddress, getAccount } from '@solana/spl-token';
 import { marketState, quoteSwap, minOutput } from './pm-helpers.js';
 
@@ -120,7 +120,8 @@ async function fetchPerps() {
 }
 
 async function fetchBasisMarkets() {
-  const all = await scoutClient ? scoutClient.fetchAllMarkets(443) : PmAmmClient.readOnly(connection, PROGRAM_ID, USDC_MINT).fetchAllMarkets(443);
+  const client = scoutClient || PmAmmClient.readOnly(connection, PROGRAM_ID, USDC_MINT);
+  const all = await client.fetchAllMarkets(443);
   const now = Math.floor(Date.now() / 1000);
   const rows = [];
   for (const acc of all) {
@@ -172,6 +173,21 @@ async function scoutBalances() {
   if (!scoutKeypair) return null;
   const [sol, usdc] = await Promise.all([connection.getBalance(scoutKeypair.publicKey).then((n) => n / 1e9), tokenBalance(scoutKeypair.publicKey, USDC_MINT)]);
   return { sol, usdc };
+}
+
+async function dripSolToWallet(wallet, lamports = 20_000_000) {
+  if (!scoutKeypair) return null;
+  const to = new PublicKey(wallet);
+  const [scoutLamports, burnerLamports] = await Promise.all([connection.getBalance(scoutKeypair.publicKey), connection.getBalance(to)]);
+  if (burnerLamports >= lamports || scoutLamports < lamports * 8) return null;
+  const tx = new Transaction().add(SystemProgram.transfer({ fromPubkey: scoutKeypair.publicKey, toPubkey: to, lamports }));
+  const { blockhash, lastValidBlockHeight } = await connection.getLatestBlockhash('confirmed');
+  tx.recentBlockhash = blockhash;
+  tx.feePayer = scoutKeypair.publicKey;
+  tx.sign(scoutKeypair);
+  const signature = await connection.sendRawTransaction(tx.serialize(), { skipPreflight: false });
+  await connection.confirmTransaction({ signature, blockhash, lastValidBlockHeight }, 'confirmed');
+  return signature;
 }
 
 function estimatePositions(markets) {
@@ -242,8 +258,12 @@ app.post('/api/faucet', async (req, res) => {
   try {
     const wallet = String(req.body?.wallet || '');
     if (!wallet) return res.status(400).json({ error: 'wallet required' });
-    const upstream = await fetch(FAUCET_URL, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ wallet, role: 'player' }) });
+    const role = String(req.body?.role || 'player');
+    const upstream = await fetch(FAUCET_URL, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ wallet, role }) });
     const body = await upstream.json().catch(() => ({}));
+    if (role === 'player') {
+      try { const solSignature = await dripSolToWallet(wallet); if (solSignature) body.solSignature = solSignature; } catch {}
+    }
     res.status(upstream.status).json(body);
   } catch (e) { res.status(502).json({ error: String(e.message || e) }); }
 });
