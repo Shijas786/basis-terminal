@@ -189,7 +189,7 @@ async function tokenBalancesFor(owner, markets) {
 
 async function scoutStats(markets) {
   if (!scoutKeypair) return { trades: 0, spentUsdc: 0, estimatedValueUsdc: 0, estimatedPnlUsdc: 0, positions: {} };
-  const runs = readRuns(100);
+  const runs = readRuns(100).filter((r) => r.source !== 'manual');
   const spentUsdc = runs.reduce((s, r) => s + (Number(r.amountUsdc) || 0), 0);
   const positions = await tokenBalancesFor(scoutKeypair.publicKey, markets).catch(() => ({}));
   let value = 0;
