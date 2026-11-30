@@ -2,7 +2,9 @@
 
 Perp odds vs prediction-market prices on Solana devnet. A live **Basis Scout** reads Jupiter perpetual market stats, prices Paradigm pm-AMM binary markets with a lognormal model, and trades through `@pm-amm/sdk` when the model edge clears a threshold. Every scout run is a real devnet transaction with a public signature.
 
-Live demo: https://basis-terminal--f9ky5ask.preview.devinapps.com
+Live demo: https://160aeb484b5985.app.lhr.life
+Demo video: https://github.com/Shijas786/basis-terminal/raw/main/demo/basis-terminal-demo.mp4
+Org preview: https://basis-terminal--f9ky5ask.preview.devinapps.com
 
 ## Why this exists
 
