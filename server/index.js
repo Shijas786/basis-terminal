@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import { fileURLToPath } from 'node:url';
 import { createRequire } from 'node:module';
-import { Connection, PublicKey, Keypair, Transaction, SystemProgram, LAMPORTS_PER_SOL } from '@solana/web3.js';
+import { Connection, PublicKey, Keypair, Transaction, SystemProgram } from '@solana/web3.js';
 import { getAssociatedTokenAddress, getAccount } from '@solana/spl-token';
 import { marketState, quoteSwap, minOutput } from './pm-helpers.js';
 
@@ -221,11 +221,10 @@ async function scoutTick() {
       else if (edge <= -EDGE_THRESHOLD) direction = 'usdcToNo';
       if (!direction) continue;
       const amountIn = TRADE_USDC * 1_000_000;
-      const raw = await scoutClient.fetchAllMarkets(443);
-      const acc = raw.find((x) => x.publicKey.toBase58() === m.publicKey);
+      const acc = await scoutClient.fetchMarket(new PublicKey(m.publicKey));
       if (!acc) continue;
-      const quote = quoteSwap(acc.account, direction, amountIn, Math.floor(Date.now() / 1000));
-      const sig = await scoutClient.send.swap(acc.publicKey, direction, amountIn, minOutput(quote, 150));
+      const quote = quoteSwap(acc, direction, amountIn, Math.floor(Date.now() / 1000));
+      const sig = await scoutClient.send.swap(new PublicKey(m.publicKey), direction, amountIn, minOutput(quote, 150));
       const tokens = quote.out / 1_000_000;
       const p = state.scout.positions[m.publicKey] ||= { yesTokens: 0, noTokens: 0, costUsdc: 0 };
       if (direction === 'usdcToYes') p.yesTokens += tokens; else p.noTokens += tokens;
@@ -254,6 +253,23 @@ app.use(express.json({ limit: '256kb' }));
 app.get('/api/health', (_req, res) => res.json({ ok: true, time: new Date().toISOString() }));
 app.get('/api/runs', (req, res) => res.json(readRuns(Number(req.query.limit || 50))));
 
+app.get('/api/proof', async (_req, res) => {
+  try {
+    if (!state.markets.length || Date.now() - new Date(state.scout.lastTickAt || 0).getTime() > INTERVAL_MS * 2) await scoutTick();
+    const balances = await scoutBalances();
+    const wallet = scoutKeypair?.publicKey.toBase58() || null;
+    res.json({
+      ok: true,
+      time: new Date().toISOString(),
+      cluster: 'devnet',
+      program: { id: PROGRAM_ID.toBase58(), usdcMint: USDC_MINT.toBase58(), explorer: `https://solscan.io/account/${PROGRAM_ID.toBase58()}?cluster=devnet` },
+      scout: { ...(wallet ? { wallet, explorer: `https://solscan.io/address/${wallet}?cluster=devnet` } : {}), status: state.scout.status, trades: state.scout.trades, spentUsdc: state.scout.spentUsdc, estimatedValueUsdc: state.scout.estimatedValueUsdc, estimatedPnlUsdc: state.scout.estimatedPnlUsdc, balances, lastTickAt: state.scout.lastTickAt, error: state.scout.error },
+      markets: state.markets.map((m) => ({ publicKey: m.publicKey, explorer: `https://solscan.io/account/${m.publicKey}?cluster=devnet`, title: m.title, asset: m.asset, strike: m.strike, expiryTs: m.expiryTs, yesPrice: m.yesPrice, fairProb: m.fairProb, edge: m.edge, quoteYesOut: m.quoteYesOut, quoteNoOut: m.quoteNoOut })),
+      runs: readRuns(50).map((r) => ({ ...r, explorer: `https://solscan.io/tx/${r.signature}?cluster=devnet` })),
+    });
+  } catch (e) { res.status(500).json({ error: String(e?.message || e) }); }
+});
+
 app.post('/api/faucet', async (req, res) => {
   try {
     const wallet = String(req.body?.wallet || '');
@@ -261,7 +277,7 @@ app.post('/api/faucet', async (req, res) => {
     const role = String(req.body?.role || 'player');
     const upstream = await fetch(FAUCET_URL, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ wallet, role }) });
     const body = await upstream.json().catch(() => ({}));
-    if (role === 'player') {
+    if (role === 'player' && upstream.ok) {
       try { const solSignature = await dripSolToWallet(wallet); if (solSignature) body.solSignature = solSignature; } catch {}
     }
     res.status(upstream.status).json(body);
@@ -285,11 +301,10 @@ app.get('/api/quote', async (req, res) => {
     const amountUsdc = Number(req.query.amountUsdc || 10);
     if (!market || !['usdcToYes', 'usdcToNo', 'yesToUsdc', 'noToUsdc', 'yesToNo', 'noToYes'].includes(direction)) return res.status(400).json({ error: 'bad quote request' });
     const client = scoutClient || PmAmmClient.readOnly(connection, PROGRAM_ID, USDC_MINT);
-    const all = await client.fetchAllMarkets(443);
-    const acc = all.find((x) => x.publicKey.toBase58() === market);
+    const acc = await client.fetchMarket(new PublicKey(market));
     if (!acc) return res.status(404).json({ error: 'market not found' });
     const amountIn = Math.round(amountUsdc * 1_000_000);
-    const quote = quoteSwap(acc.account, direction, amountIn, Math.floor(Date.now() / 1000));
+    const quote = quoteSwap(acc, direction, amountIn, Math.floor(Date.now() / 1000));
     res.json({ quote: { out: quote.out, fee: quote.fee, avgPrice: quote.avgPrice }, minOut: minOutput(quote, 150) });
   } catch (e) { res.status(500).json({ error: String(e?.message || e) }); }
 });

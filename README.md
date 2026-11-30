@@ -33,6 +33,7 @@ Markets are named `BASIS|ASSET|above|STRIKE|EXPIRY_TS` so the app can parse asse
 ## Verification
 
 - `/api/overview` returns live market state, perp prices, scout balances and the last runs.
+- `/api/proof` returns the same evidence as explorer links: program, scout wallet, markets and transaction signatures.
 - `/api/runs` returns the scout ledger; each entry links to a Solana devnet transaction.
 - Quotes use the pm-AMM accrual-aware quote helper (`server/pm-helpers.js`) so `minOutput` matches program math.
 
