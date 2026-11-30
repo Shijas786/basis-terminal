@@ -20,12 +20,13 @@ Prediction markets and perpetual futures price the same real-world outcome diffe
 - **Autonomous agent angle:** the scout keeps running server-side and accumulates an auditable trade ledger without custodial wallet popups.
 
 ## Links
-- Demo: https://basis-terminal--f9ky5ask.preview.devinapps.com
+- Demo (public): https://160aeb484b5985.app.lhr.life
+- Demo (org preview): https://basis-terminal--f9ky5ask.preview.devinapps.com
 - Repo: https://github.com/Shijas786/basis-terminal
 - Demo video: _pending recording_
 - Devnet program: https://solscan.io/account/GV1FMGHRYBjQLaghE5fnGuYCuCcpdt3GD5xEX3TwN16y?cluster=devnet
 - Scout wallet: https://solscan.io/address/4tqTPvTJdYtNQrdwhpkBUpzuvgTx2RTuPsTW8msjEQRg?cluster=devnet
-- Proof endpoint: https://basis-terminal--f9ky5ask.preview.devinapps.com/api/proof
+- Proof endpoint: https://160aeb484b5985.app.lhr.life/api/proof
 
 ## On-chain evidence
 - Markets created on pm-AMM devnet, expiry `2026-12-05 21:00 UTC`:
